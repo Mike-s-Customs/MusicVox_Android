@@ -231,10 +231,16 @@ class MainActivity : Activity() {
     fun dismiss(o: Overlay, then: (() -> Unit)? = null) {
         if (!overlays.remove(o)) return
         val v = o.root ?: return
-        v.animate().translationY(rootLayout.height.toFloat()).setDuration(260).withEndAction { rootLayout.removeView(v); o.onClose(); then?.invoke() }.start()
+        v.animate().translationY(rootLayout.height.toFloat()).setDuration(260).withEndAction { rootLayout.removeView(v); o.onClose(); then?.invoke(); mainHandler.post { syncOrientation() } }.start()
     }
 
     fun openNowPlaying() {
+        if (tabletChrome == null && resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE && LibraryStore.albums.isNotEmpty()) {
+            // En horizontal el reproductor vive dentro del carrusel.
+            val cf = overlays.filterIsInstance<CoverFlowScreen>().firstOrNull()
+            if (cf != null) cf.showPlayer() else present(CoverFlowScreen(this).also { it.auto = true; it.startWithPlayer = true })
+            return
+        }
         if (overlays.any { it is NowPlayingScreen || it is TabletNowPlayingScreen }) return
         present(if (tabletChrome != null) TabletNowPlayingScreen(this) else NowPlayingScreen(this))
     }
@@ -247,14 +253,43 @@ class MainActivity : Activity() {
         moveTaskToBack(true)
     }
 
-    /** En teléfono, girar a horizontal abre el carrusel de portadas; volver a vertical lo cierra (como en iPhone). */
+    /**
+     * En teléfono el carrusel depende solo de la posición del equipo: horizontal = carrusel (o su reproductor
+     * si ya estabas en el reproductor); vertical = pantallas normales. Se puede llamar las veces que sea.
+     */
+    private var syncBusy = false
+    private var syncPending = false
+    fun syncOrientation() {
+        if (tabletChrome != null || !::rootLayout.isInitialized) return
+        if (syncBusy) { syncPending = true; return }
+        val land = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val cf = overlays.filterIsInstance<CoverFlowScreen>().firstOrNull()
+        val again = { syncBusy = false; mainHandler.post { syncOrientation() } }
+        if (land) {
+            if (cf != null || LibraryStore.albums.isEmpty()) return
+            val i = overlays.indexOfLast { it is NowPlayingScreen }
+            if (i >= 0) {
+                // Estaba el reproductor vertical: se quita y se entra directo al reproductor del carrusel.
+                while (overlays.size > i) { val o = overlays.removeAt(overlays.size - 1); o.root?.let { rootLayout.removeView(it) }; o.onClose() }
+            }
+            present(CoverFlowScreen(this).also { it.auto = true; it.startWithPlayer = i >= 0 && PlayerEngine.current != null })
+        } else if (cf != null && cf.auto) {
+            val wasPlayer = cf.showingPlayer
+            syncBusy = true
+            dismiss(cf) { if (wasPlayer && PlayerEngine.current != null) openNowPlaying(); again() }
+        }
+    }
+
+    private var libListening = false
+    override fun onResume() {
+        super.onResume()
+        rootLayout.post { syncOrientation() }
+        if (!libListening) { libListening = true; rootLayout.listen(Events.LIBRARY) { syncOrientation() } } // al arrancar en horizontal, cuando termina de cargar la música
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (newConfig.smallestScreenWidthDp >= 600) return
-        val top = overlays.lastOrNull()
-        if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE) {
-            if (top !is CoverFlowScreen && LibraryStore.albums.isNotEmpty()) present(CoverFlowScreen(this).also { it.auto = true })
-        } else if (top is CoverFlowScreen && top.auto) dismiss(top)
+        syncOrientation()
     }
 
     // MARK: Permiso para leer la música

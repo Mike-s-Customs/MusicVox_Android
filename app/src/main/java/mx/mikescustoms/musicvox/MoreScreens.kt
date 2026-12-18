@@ -36,6 +36,8 @@ class CoverFlowScreen(act: MainActivity) : Overlay(act) {
     private var flipped: Int? = null
     /** Se abrió solo al girar el teléfono. */
     var auto = false
+    /** Entra directo al reproductor (se giró estando en el reproductor vertical). */
+    var startWithPlayer = false
     private val player = LandscapePlayerView(act)
     private val nowPill = PillButton(act, "Reproduciendo ›", 34)
     private val mini = MiniPlayer(act).apply { setOnClickListener { act.openNowPlaying() } }
@@ -88,6 +90,8 @@ class CoverFlowScreen(act: MainActivity) : Overlay(act) {
             refreshScrubber()
         }
         closeB.onTap { close() }
+        // En teléfono el carrusel depende solo de la posición del equipo: sin botón para salir.
+        if (!tablet) closeB.visibility = View.GONE
         act.onInsets {
             (closeB.layoutParams as FrameLayout.LayoutParams).apply { topMargin = act.insetTop + 4.dp; leftMargin = act.insetLeft + 12.dp }
             (nowPill.layoutParams as? FrameLayout.LayoutParams)?.apply { topMargin = act.insetTop + 10.dp; rightMargin = act.insetRight + 14.dp }
@@ -203,14 +207,19 @@ class CoverFlowScreen(act: MainActivity) : Overlay(act) {
         }, 250)
     }
 
-    fun showPlayer() {
+    override fun onShow() {
+        if (startWithPlayer) { startWithPlayer = false; root?.post { showPlayer(false) } }
+    }
+
+    fun showPlayer(animated: Boolean = true) {
         if (PlayerEngine.current == null || showingPlayer) return
         if (tablet) { act.openNowPlaying(); return }
         showingPlayer = true
         player.visibility = View.VISIBLE
         player.refresh()
-        player.animate().alpha(1f).setDuration(300).start()
-        rv.animate().alpha(0f).setDuration(300).start(); info.animate().alpha(0f).setDuration(300).start()
+        val d = if (animated) 300L else 0L
+        player.animate().alpha(1f).setDuration(d).start()
+        rv.animate().alpha(0f).setDuration(d).start(); info.animate().alpha(0f).setDuration(d).start()
         themeChanged()
     }
 
@@ -278,6 +287,8 @@ class CoverFlowScreen(act: MainActivity) : Overlay(act) {
     override fun back(): Boolean {
         if (flipped != null) { unflip(); return true }
         if (showingPlayer) { hidePlayer(); return true }
+        // En teléfono no se sale del carrusel con «atrás»: solo girando el equipo.
+        if (!tablet) { act.moveTaskToBack(true); return true }
         return false
     }
 }

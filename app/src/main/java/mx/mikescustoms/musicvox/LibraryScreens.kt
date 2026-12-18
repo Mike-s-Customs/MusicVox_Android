@@ -163,7 +163,7 @@ class LibraryScreen(act: MainActivity, startMode: Int = 1) : ListScreen(act) {
     override fun buildHeader(h: LinearLayout) {
         val carousel = act.semibold(15f).apply { text = "Carrusel"; setOnClickListener { act.present(CoverFlowScreen(act)) } }
         val importBtn = act.semibold(15f).apply { text = "Importar"; setOnClickListener { act.importMusic() } }
-        trailing.addView(importBtn); trailing.addView(carousel)
+        trailing.addView(importBtn); if (act.tabletChrome != null) trailing.addView(carousel) // en teléfono el carrusel es solo por giro
         h.add(count)
         h.add(segments, top = 4.dp)
         h.add(search)

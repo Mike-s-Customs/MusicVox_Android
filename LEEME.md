@@ -6,6 +6,12 @@ Versión Android de MusicVox (STG · Mike's Customs). Debe verse y funcionar igu
 - Kotlin con vistas clásicas, Media3 (ExoPlayer) para el audio.
 - Cada push a `main` compila el APK en GitHub Actions: **Actions → APK → artefacto «MusicVox-apk»**.
 
+## 1.4.11
+- Las contraseñas y permisos de la nube se guardan cifrados (lo ya guardado se cifra solo).
+- WebDAV acepta direcciones `http://` de la red de casa.
+- El código de versión sube solo en cada compilación.
+- Android 16, APK reducido e ícono adaptable con las medidas STG.
+
 ## 1.4.8 (primera versión Android)
 - Biblioteca del teléfono: canciones, álbumes, artistas y carpetas, con búsqueda y «Reproducir todo» / «Aleatorio».
 - Reproductor con portada tipo carrusel (deslizar cambia de canción) y vuelta para ver la info; letras sincronizadas (LRCLIB y archivos .lrc).

@@ -10,14 +10,14 @@ import androidx.recyclerview.widget.RecyclerView
 
 /** Portada de una lista: foto propia o mosaico 2×2 de los primeros 4 álbumes. */
 object PlaylistCover {
-    private val cache = HashMap<String, Bitmap>()
-    fun forget() = cache.clear()
+    private val cache = object : android.util.LruCache<String, Bitmap>(12 * 1024 * 1024) { override fun sizeOf(key: String, value: Bitmap) = value.byteCount }
+    fun forget() = cache.evictAll()
 
     fun load(p: ManualPlaylist, size: Int, cb: (Bitmap?) -> Unit) {
         val key = "${p.id}#$size#${p.trackIds.take(12).joinToString()}#${p.hasCover}"
-        cache[key]?.let { cb(it); return }
+        cache.get(key)?.let { cb(it); return }
         if (p.hasCover) {
-            BitmapFactory.decodeFile(PlaylistStore.coverFile(p).path)?.let { cache[key] = it; cb(it); return }
+            BitmapFactory.decodeFile(PlaylistStore.coverFile(p).path)?.let { cache.put(key, it); cb(it); return }
         }
         val seen = HashSet<String>(); val picks = mutableListOf<Track>()
         for (t in p.tracks) { if (picks.size >= 4) break; if (seen.add(t.album.lowercase() + "|" + t.artist.lowercase())) picks.add(t) }
@@ -36,7 +36,7 @@ object PlaylistCover {
                         val b2 = imgs[k]
                         if (b2 != null) c.drawBitmap(b2, null, r, paint) else PlaceholderDrawable(picks[k].album).apply { bounds = r }.draw(c)
                     }
-                    cache[key] = out; cb(out)
+                    cache.put(key, out); cb(out)
                 }
             }
         }

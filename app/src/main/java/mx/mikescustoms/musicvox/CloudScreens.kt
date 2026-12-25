@@ -90,17 +90,17 @@ class CloudScreen(act: MainActivity) : FormScreen(act) {
         body.add(sectionLabel("Espacio en el equipo"), top = 8.dp)
         body.add(spaceCard())
 
-        // Claves
-        body.add(sectionLabel("Claves de cada servicio"), top = 8.dp)
-        body.add(text("Dropbox, Google y Microsoft piden que cada app tenga su propio registro (gratis, se hace una sola vez). Así tus datos van directo de tu nube a tu teléfono, sin servidores de por medio. Si ya las sacaste para el iPhone, Dropbox y OneDrive usan las mismas.", 12f, th.fg3))
-        body.add(keyCard(CloudKind.DROPBOX, listOf(
+        // Clave: solo aparece si el servicio elegido todavía no trae la suya.
+        fun shown(k: CloudKind) = k in openKeys || CloudKeys.isCustom(k)
+        if (CloudKind.values().any { it.usesOAuth && shown(it) }) body.add(sectionLabel("Clave del servicio"), top = 8.dp)
+        if (shown(CloudKind.DROPBOX)) body.add(keyCard(CloudKind.DROPBOX, listOf(
             "Entra a dropbox.com/developers/apps › «Create app».",
             "Elige «Scoped access» y «Full Dropbox»; ponle cualquier nombre.",
             "Pestaña «Permissions»: marca files.metadata.read y files.content.read › «Submit».",
             "Pestaña «Settings», en «Redirect URIs» agrega:  musicvox://dropbox",
             "Copia la «App key» y pégala aquí."
         ), "https://www.dropbox.com/developers/apps", "App key"))
-        body.add(keyCard(CloudKind.GDRIVE, listOf(
+        if (shown(CloudKind.GDRIVE)) body.add(keyCard(CloudKind.GDRIVE, listOf(
             "Entra a console.cloud.google.com y crea un proyecto (o usa el del iPhone).",
             "Busca «Google Drive API» y dale «Habilitar».",
             "En «Google Auth Platform»: tipo «Externo», tu nombre y correo; en «Público» agrégate como usuario de prueba.",
@@ -108,7 +108,7 @@ class CloudScreen(act: MainActivity) : FormScreen(act) {
             "Copia el «ID de cliente» y el «Secreto del cliente» y pégalos aquí.",
             "Importante: en «Público» toca «Publicar app». Si se queda «en prueba», Google te pide volver a entrar cada 7 días. Al iniciar sesión saldrá «app no verificada»: toca «Avanzado › Ir a MusicVox»; es normal para apps personales."
         ), "https://console.cloud.google.com/apis/library/drive.googleapis.com", "Client ID (…apps.googleusercontent.com)"))
-        body.add(keyCard(CloudKind.ONEDRIVE, listOf(
+        if (shown(CloudKind.ONEDRIVE)) body.add(keyCard(CloudKind.ONEDRIVE, listOf(
             "Entra a portal.azure.com › «Registros de aplicaciones» › «Nuevo registro».",
             "Tipo de cuenta: «Solo cuentas personales de Microsoft».",
             "URI de redirección: plataforma «Cliente público/nativo (móvil y escritorio)» con  musicvox://onedrive",
@@ -191,7 +191,7 @@ class CloudScreen(act: MainActivity) : FormScreen(act) {
         v.add(head)
         if (k in openKeys || !has) {
             steps.forEachIndexed { i, s -> v.add(text("${i + 1}. $s", 12f, th.fg2)) }
-            v.add(field(CloudKeys.key(k), hint) { t -> when (k) { CloudKind.DROPBOX -> CloudKeys.dropbox = t; CloudKind.GDRIVE -> CloudKeys.google = t; CloudKind.ONEDRIVE -> CloudKeys.microsoft = t; else -> {} } }, MATCH, 38.dp)
+            v.add(field(CloudKeys.custom(k), hint) { t -> when (k) { CloudKind.DROPBOX -> CloudKeys.dropbox = t; CloudKind.GDRIVE -> CloudKeys.google = t; CloudKind.ONEDRIVE -> CloudKeys.microsoft = t; else -> {} } }, MATCH, 38.dp)
             if (k == CloudKind.GDRIVE) v.add(field(CloudKeys.googleSecret, "Secreto del cliente") { CloudKeys.googleSecret = it }, MATCH, 38.dp)
             v.add(text("Abrir la página ›", 13f, th.accentText, true, 1).apply {
                 setPadding(0, 4.dp, 0, 4.dp)
@@ -207,7 +207,7 @@ class CloudScreen(act: MainActivity) : FormScreen(act) {
         if (k == CloudKind.WEBDAV) { connectWebDAV(); return }
         if (!CloudKeys.ready(k)) {
             openKeys.add(k); editing = false; rebuild()
-            act.toast("Primero pega la clave de ${k.title} abajo, en «Claves de cada servicio». Ahí vienen los pasos.")
+            act.toast("${k.title} pide registrar la app una vez. Los pasos están abajo.")
             return
         }
         CloudAuth.signIn(act, k) { secret, error ->
@@ -240,6 +240,7 @@ class CloudScreen(act: MainActivity) : FormScreen(act) {
                 if (!u.endsWith("/")) u += "/"
                 val host = Uri.parse(u).host
                 if (u.length < 10 || host == null) { act.toast("Esa dirección no es válida."); return@setPositiveButton }
+                if (u.startsWith("http://")) act.toast("Esta dirección no va cifrada: úsala solo en tu red de casa.")
                 val name = user.text.toString()
                 val acc = CloudAccount(UUID.randomUUID().toString(), CloudKind.WEBDAV, "$name · $host", serverUrl = u, user = name)
                 CloudStore.add(acc, CloudSecret(password = pass.text.toString()))

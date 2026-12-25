@@ -12,6 +12,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Base64
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
@@ -27,6 +29,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
@@ -35,6 +38,10 @@ import java.time.format.DateTimeFormatter
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 enum class CloudKind(val title: String) {
     DROPBOX("Dropbox"), GDRIVE("Google Drive"), ONEDRIVE("OneDrive"), WEBDAV("WebDAV");
@@ -91,16 +98,28 @@ class CloudError(message: String, val isAuth: Boolean = false, val code: Int = 0
     }
 }
 
-// MARK: Claves de cada servicio (las registra el usuario, gratis)
+// MARK: Claves de cada servicio
 
 object CloudKeys {
+    // Claves públicas de la app (no son contraseñas). Con ellas puestas, el usuario solo inicia sesión con su cuenta.
+    // Vacías = todavía no se registra la app en ese servicio y se pide la clave en la pantalla de la nube.
+    private const val BUILTIN_DROPBOX = ""
+    private const val BUILTIN_GOOGLE = ""
+    private const val BUILTIN_GOOGLE_SECRET = ""
+    private const val BUILTIN_MICROSOFT = ""
+
     private val p get() = CloudStore.prefs
-    var dropbox: String get() = p.getString("cloudKeyDropbox", "") ?: ""; set(v) { p.edit().putString("cloudKeyDropbox", v.trim()).apply() }
-    var google: String get() = p.getString("cloudKeyGoogle", "") ?: ""; set(v) { p.edit().putString("cloudKeyGoogle", v.trim()).apply() }
+    private fun get(k: String) = p.getString(k, "") ?: ""
+    private fun put(k: String, v: String) = p.edit().putString(k, v.trim()).apply()
+    var dropbox: String get() = get("cloudKeyDropbox"); set(v) = put("cloudKeyDropbox", v)
+    var google: String get() = get("cloudKeyGoogle"); set(v) = put("cloudKeyGoogle", v)
+    var microsoft: String get() = get("cloudKeyMicrosoft"); set(v) = put("cloudKeyMicrosoft", v)
     /** Google pide el «secreto» a los clientes de escritorio (en Android se usa ese tipo de cliente). */
-    var googleSecret: String get() = p.getString("cloudKeyGoogleSecret", "") ?: ""; set(v) { p.edit().putString("cloudKeyGoogleSecret", v.trim()).apply() }
-    var microsoft: String get() = p.getString("cloudKeyMicrosoft", "") ?: ""; set(v) { p.edit().putString("cloudKeyMicrosoft", v.trim()).apply() }
-    fun key(k: CloudKind) = when (k) { CloudKind.DROPBOX -> dropbox; CloudKind.GDRIVE -> google; CloudKind.ONEDRIVE -> microsoft; CloudKind.WEBDAV -> "" }
+    var googleSecret: String get() = get("cloudKeyGoogleSecret").ifEmpty { if (google.isEmpty()) BUILTIN_GOOGLE_SECRET else "" }; set(v) = put("cloudKeyGoogleSecret", v)
+
+    fun custom(k: CloudKind) = when (k) { CloudKind.DROPBOX -> dropbox; CloudKind.GDRIVE -> google; CloudKind.ONEDRIVE -> microsoft; CloudKind.WEBDAV -> "" }
+    fun isCustom(k: CloudKind) = custom(k).isNotEmpty()
+    fun key(k: CloudKind) = custom(k).ifEmpty { when (k) { CloudKind.DROPBOX -> BUILTIN_DROPBOX; CloudKind.GDRIVE -> BUILTIN_GOOGLE; CloudKind.ONEDRIVE -> BUILTIN_MICROSOFT; CloudKind.WEBDAV -> "" } }
     fun ready(k: CloudKind) = key(k).isNotEmpty() && (k != CloudKind.GDRIVE || googleSecret.isNotEmpty())
 }
 
@@ -430,6 +449,35 @@ object WebDAVParser {
 
 // MARK: Almacén: cuentas, índice, caché y sin conexión
 
+/** Cifra las contraseñas y permisos de la nube con una llave que vive en el chip seguro del equipo (Android Keystore). */
+private object Vault {
+    private const val ALIAS = "musicvox.cloud"
+    private const val MARK = "v1:"
+
+    private fun key(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+            init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+        }.generateKey()
+    }
+
+    fun isSealed(s: String) = s.startsWith(MARK)
+
+    @Synchronized fun seal(text: String): String {
+        val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
+        fun b64(b: ByteArray) = Base64.encodeToString(b, Base64.NO_WRAP)
+        return MARK + b64(c.iv) + ":" + b64(c.doFinal(text.toByteArray()))
+    }
+
+    @Synchronized fun open(s: String): String {
+        val (iv, data) = s.removePrefix(MARK).split(":").map { Base64.decode(it, Base64.NO_WRAP) }
+        val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv)) }
+        return String(c.doFinal(data))
+    }
+}
+
 object CloudStore {
     const val CHANGED = "cloud"
     val audioExtensions = setOf("mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "alac", "m4b", "mp4", "ogg", "opus")
@@ -461,6 +509,8 @@ object CloudStore {
             val arr = JSONArray(indexFile(a.id).readText())
             index[a.id] = MutableList(arr.length()) { CloudFile.from(arr.getJSONObject(it)) }
         } catch (_: Exception) {}
+        // Cifra lo que versiones anteriores dejaron en texto normal.
+        net.execute { accounts.forEach { secret(it.id) } }
     }
 
     private fun post() = Events.post(CHANGED)
@@ -474,8 +524,17 @@ object CloudStore {
         set(v) { prefs.edit().putStringSet("cloudPinned", v).apply() }
 
     // Cuentas
-    fun secret(id: String): CloudSecret? = secrets.getString("acc.$id", null)?.let { try { CloudSecret.from(JSONObject(it)) } catch (_: Exception) { null } }
-    fun saveSecret(s: CloudSecret?, id: String) { secrets.edit().apply { if (s == null) remove("acc.$id") else putString("acc.$id", s.json().toString()) }.apply() }
+    fun secret(id: String): CloudSecret? {
+        val raw = secrets.getString("acc.$id", null) ?: return null
+        // Si la llave ya no existe (copia restaurada en otro teléfono) se pide iniciar sesión de nuevo.
+        val s = try { CloudSecret.from(JSONObject(if (Vault.isSealed(raw)) Vault.open(raw) else raw)) } catch (_: Exception) { return null }
+        if (!Vault.isSealed(raw)) saveSecret(s, id)   // lo guardado por versiones anteriores se cifra al leerlo
+        return s
+    }
+    fun saveSecret(s: CloudSecret?, id: String) {
+        val v = try { s?.let { Vault.seal(it.json().toString()) } } catch (_: Exception) { return }
+        secrets.edit().apply { if (v == null) remove("acc.$id") else putString("acc.$id", v) }.apply()
+    }
 
     private fun saveAccounts() {
         val arr = JSONArray(); synchronized(lock) { accounts.forEach { arr.put(it.json()) } }
